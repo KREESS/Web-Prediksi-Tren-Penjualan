@@ -86,14 +86,10 @@ def format_angka_indonesia(nilai, desimal=0):
     if desimal == 0:
         return f"{nilai:,.0f}".replace(',', '.')
     else:
-        # Format dengan desimal
         formatted = f"{nilai:,.{desimal}f}"
-        # Pisahkan bagian integer dan desimal
         if '.' in formatted:
             int_part, dec_part = formatted.split('.')
-            # Ganti koma pada integer part dengan titik
             int_part = int_part.replace(',', '.')
-            # Gabungkan dengan koma sebagai pemisah desimal
             return f"{int_part},{dec_part}"
         return formatted.replace(',', '.')
 
@@ -360,26 +356,38 @@ def prediksi_produk_terlaris(df_asli, hari_prediksi, tgl_terakhir, tahun_mulai=N
         if len(penjualan_harian) > 10:
             try:
                 df_prophet = penjualan_harian.reset_index().rename(columns={'Date': 'ds', 'Units Sold': 'y'})
-                # 🔑 PROPHET DENGAN PARAMETER KONSISTEN UNTUK HASIL SAMA DI SEMUA KOMPUTER
+                
+                # 🔑 SET SEED SEBELUM FIT DAN PREDICT
+                np.random.seed(42)
+                random.seed(42)
+                
                 model = Prophet(
                     daily_seasonality=True,
                     weekly_seasonality=True,
                     yearly_seasonality=True,
-                    uncertainty_samples=0,  # Matikan uncertainty sampling
-                    mcmc_samples=0           # Matikan MCMC sampling
+                    uncertainty_samples=0,
+                    mcmc_samples=0,
+                    seasonality_prior_scale=0.001,
+                    changepoint_prior_scale=0.001,
+                    holidays_prior_scale=0.001
                 )
                 model.fit(df_prophet)
+                
                 masa_depan = model.make_future_dataframe(periods=hari_prediksi)
+                
+                # SET SEED LAGI SEBELUM PREDICT
+                np.random.seed(42)
+                random.seed(42)
                 ramalan = model.predict(masa_depan)
-                # 🔑 BULATKAN HASIL PREDIKSI KE INTEGER
-                total_terprediksi = round(ramalan['yhat'].tail(hari_prediksi).sum())
+                
+                total_terprediksi = int(round(ramalan['yhat'].tail(hari_prediksi).sum()))
                 prediksi_produk[produk] = {'unit_terprediksi': total_terprediksi, 'ramalan': ramalan}
             except:
-                rata_harian = penjualan_harian.mean() if len(penjualan_harian) > 0 else 0
-                prediksi_produk[produk] = {'unit_terprediksi': round(rata_harian * hari_prediksi), 'ramalan': None}
+                rata_harian = float(penjualan_harian.mean()) if len(penjualan_harian) > 0 else 0.0
+                prediksi_produk[produk] = {'unit_terprediksi': int(round(rata_harian * hari_prediksi)), 'ramalan': None}
         else:
-            rata_harian = penjualan_harian.mean() if len(penjualan_harian) > 0 else 0
-            prediksi_produk[produk] = {'unit_terprediksi': round(rata_harian * hari_prediksi), 'ramalan': None}
+            rata_harian = float(penjualan_harian.mean()) if len(penjualan_harian) > 0 else 0.0
+            prediksi_produk[produk] = {'unit_terprediksi': int(round(rata_harian * hari_prediksi)), 'ramalan': None}
     
     produk_terlaris_terprediksi = max(prediksi_produk.items(), key=lambda x: x[1]['unit_terprediksi'])
     return prediksi_produk, produk_terlaris_terprediksi, kolom_produk, produk_historis
@@ -585,7 +593,6 @@ def render_evaluasi_model(prediksi_produk, df_asli, kolom_produk):
                     'Selisih (Aktual - Prediksi)': format_angka_selisih(selisih)
                 })
             
-            # Tambahkan baris total
             data_tabel.append({
                 'No': '',
                 'Nama Produk': 'Total',
@@ -618,7 +625,6 @@ def render_evaluasi_model(prediksi_produk, df_asli, kolom_produk):
                 aktual = data_aktual_terfilter[produk]
                 prediksi = data_prediksi_terfilter[produk]
                 selisih = aktual - prediksi
-                # Hitung MAPE dan bulatkan ke 2 desimal
                 mape_produk = round(abs(selisih / aktual) * 100, 2) if aktual > 0 else 0
                 mape_values.append(mape_produk)
                 
@@ -635,11 +641,9 @@ def render_evaluasi_model(prediksi_produk, df_asli, kolom_produk):
                 \text{{{d['produk']}}} = \frac{{|{format_angka_dengan_titik(d['aktual'])} - {format_angka_dengan_titik(d['prediksi'])}|}}{{{format_angka_dengan_titik(d['aktual'])}}} = \frac{{|{format_angka_dengan_titik(d['selisih'])}|}}{{{format_angka_dengan_titik(d['aktual'])}}} \times 100 = {format_angka_indonesia(d['mape'], 2)}\%
                 """)
 
-            # Hitung total dan rata-rata menggunakan nilai yang sudah dibulatkan ke 2 desimal
             total_mape = sum(mape_values)
             mape_akhir = round(total_mape / n, 2) if n > 0 else 0
 
-            # Buat string penjumlahan
             mape_str = " + ".join([f"{format_angka_indonesia(v, 2)}\%" for v in mape_values])
 
             st.latex(rf"""
@@ -719,7 +723,6 @@ def render_evaluasi_model(prediksi_produk, df_asli, kolom_produk):
             \text{{MSE}} = \frac{{{squared_sum_str}}}{{{n}}} = \frac{{{format_angka_dengan_titik(total_squared)}}}{{{n}}} = {format_angka_indonesia(mse, 2)}
             """)
 
-            # Hitung RMSE dengan presisi penuh kemudian bulatkan ke 2 desimal
             rmse_precise = np.sqrt(mse)
             rmse_akhir = round(rmse_precise, 2)
 
@@ -1039,7 +1042,6 @@ def render_halaman_about():
 def utama():
     st.title("Prediksi Tren Penjualan Produk E-Commerce Menggunakan Teknik Analisis Big Data")
     
-    # 🔑 CLEAR CACHE SAAT PERTAMA KALI LOAD UNTUK KONSISTENSI
     if 'app_initialized' not in st.session_state:
         st.cache_data.clear()
         st.session_state['app_initialized'] = True
