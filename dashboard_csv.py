@@ -9,9 +9,9 @@ import numpy as np
 import streamlit as st
 import plotly.graph_objects as go
 import plotly.express as px
-import xgboost as xgb
-from datetime import timedelta, datetime
+import random
 import os
+from datetime import timedelta, datetime
 import re
 import calendar
 import locale
@@ -24,6 +24,11 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.feature_selection import SelectKBest, f_regression
 
 from prophet import Prophet
+
+# 🔑 SET SEED UNTUK KONSISTENSI DI SEMUA KOMPUTER
+random.seed(42)
+np.random.seed(42)
+os.environ['PYTHONHASHSEED'] = '42'
 
 # --- 2. PENGATURAN ---
 DEFAULT_FILE_PATH = 'Amazon_Sales_in_IDR.csv'
@@ -322,35 +327,6 @@ def muat_dan_siapkan_data(jalur_file, tahun_mulai=None, tahun_akhir=None):
         st.error(f"Galat: {e}")
         st.stop()
 
-@st.cache_data
-def latih_dan_prediksi_model(data, hari_prediksi):
-    y = data['Units Sold']
-    fitur = [kol for kol in data.columns if kol != 'Units Sold']
-    X = data[fitur]
-    penskala = StandardScaler()
-    X_terskala = penskala.fit_transform(X)
-    X_terskala = pd.DataFrame(X_terskala, columns=fitur, index=X.index)
-    pemilih = SelectKBest(score_func=f_regression, k=min(10, len(fitur)))
-    X_terpilih = pemilih.fit_transform(X_terskala, y)
-    fitur_terpilih = [fitur[i] for i in pemilih.get_support(indices=True)]
-    X_terpilih = pd.DataFrame(X_terpilih, columns=fitur_terpilih, index=X.index)
-    indeks_pisah = int(len(X_terpilih) * 0.8)
-    X_latih, X_uji = X_terpilih[:indeks_pisah], X_terpilih[indeks_pisah:]
-    y_latih, y_uji = y[:indeks_pisah], y[indeks_pisah:]
-    
-    hasil_model = {}
-    try:
-        df_prophet = data.reset_index().rename(columns={'Date': 'ds', 'Units Sold': 'y'})
-        latih_prophet = df_prophet[:indeks_pisah]
-        model_prophet = Prophet(daily_seasonality=True, weekly_seasonality=True, yearly_seasonality=True)
-        model_prophet.fit(latih_prophet)
-        masa_depan = model_prophet.make_future_dataframe(periods=len(y_uji) + hari_prediksi)
-        ramalan_prophet = model_prophet.predict(masa_depan)
-        hasil_model['Prophet'] = {'masa_depan': ramalan_prophet, 'model': model_prophet}
-    except:
-        hasil_model['Prophet'] = {'masa_depan': pd.DataFrame(), 'model': None}
-    return hasil_model
-
 def hitung_metrik_prediksi(df_ramalan):
     if df_ramalan is None or len(df_ramalan) == 0:
         return {'total_unit': 0}
@@ -384,18 +360,26 @@ def prediksi_produk_terlaris(df_asli, hari_prediksi, tgl_terakhir, tahun_mulai=N
         if len(penjualan_harian) > 10:
             try:
                 df_prophet = penjualan_harian.reset_index().rename(columns={'Date': 'ds', 'Units Sold': 'y'})
-                model = Prophet(daily_seasonality=True, weekly_seasonality=True, yearly_seasonality=True)
+                # 🔑 PROPHET DENGAN PARAMETER KONSISTEN UNTUK HASIL SAMA DI SEMUA KOMPUTER
+                model = Prophet(
+                    daily_seasonality=True,
+                    weekly_seasonality=True,
+                    yearly_seasonality=True,
+                    uncertainty_samples=0,  # Matikan uncertainty sampling
+                    mcmc_samples=0           # Matikan MCMC sampling
+                )
                 model.fit(df_prophet)
                 masa_depan = model.make_future_dataframe(periods=hari_prediksi)
                 ramalan = model.predict(masa_depan)
-                total_terprediksi = ramalan['yhat'].tail(hari_prediksi).sum()
+                # 🔑 BULATKAN HASIL PREDIKSI KE INTEGER
+                total_terprediksi = round(ramalan['yhat'].tail(hari_prediksi).sum())
                 prediksi_produk[produk] = {'unit_terprediksi': total_terprediksi, 'ramalan': ramalan}
             except:
                 rata_harian = penjualan_harian.mean() if len(penjualan_harian) > 0 else 0
-                prediksi_produk[produk] = {'unit_terprediksi': rata_harian * hari_prediksi, 'ramalan': None}
+                prediksi_produk[produk] = {'unit_terprediksi': round(rata_harian * hari_prediksi), 'ramalan': None}
         else:
             rata_harian = penjualan_harian.mean() if len(penjualan_harian) > 0 else 0
-            prediksi_produk[produk] = {'unit_terprediksi': rata_harian * hari_prediksi, 'ramalan': None}
+            prediksi_produk[produk] = {'unit_terprediksi': round(rata_harian * hari_prediksi), 'ramalan': None}
     
     produk_terlaris_terprediksi = max(prediksi_produk.items(), key=lambda x: x[1]['unit_terprediksi'])
     return prediksi_produk, produk_terlaris_terprediksi, kolom_produk, produk_historis
@@ -760,6 +744,7 @@ def render_evaluasi_model(prediksi_produk, df_asli, kolom_produk):
             st.error(f"Galat saat membaca data aktual: {e}")
             import traceback
             st.error(traceback.format_exc())
+
 def render_tab_produk(df_asli, hari_prediksi, tgl_akhir_pred, tahun_prediksi, tgl_terakhir, tahun_mulai=None, kolom_harga=None, tahun_akhir=None, bulan_prediksi=None):
     st.markdown("### Analisis Produk")
     
@@ -893,7 +878,7 @@ def render_halaman_about():
             Aplikasi ini dirancang untuk membantu pelaku bisnis e-commerce dalam menganalisis data penjualan historis 
             dan menghasilkan prediksi tren penjualan produk. Sistem ini menyediakan dasbor interaktif yang memungkinkan 
             pengguna untuk mengunggah data penjualan dalam format CSV, memilih rentang waktu analisis, dan melihat 
-            hasil prediksi untuk produk-produk terlaris. Aplikasi ini menggunakan algoritma XGBoost untuk melakukan 
+            hasil prediksi untuk produk-produk terlaris. Aplikasi ini menggunakan algoritma Prophet untuk melakukan 
             peramalan time series berdasarkan pola musiman dan tren dari data historis.
         </p>
         <p style="font-size: 16px; line-height: 1.8; color: #333; margin-bottom: 0;">
@@ -925,7 +910,7 @@ def render_halaman_about():
             <div style="background-color: #F0F4FF; padding: 15px; border-radius: 8px;">
                 <h4 style="color: #1E3A8A; margin: 0 0 8px 0; font-size: 16px;">Prediksi Kebutuhan Stok</h4>
                 <p style="font-size: 14px; color: #555; margin: 0; line-height: 1.6;">
-                    Menampilkan perkiraan jumlah unit yang akan terjual berdasarkan analisis tren penjualan historis menggunakan model XGBoost.
+                    Menampilkan perkiraan jumlah unit yang akan terjual berdasarkan analisis tren penjualan historis menggunakan model Prophet.
                 </p>
             </div>
             <div style="background-color: #F0F4FF; padding: 15px; border-radius: 8px;">
@@ -1040,7 +1025,7 @@ def render_halaman_about():
             </div>
             <div style="text-align: center; padding: 15px; background-color: rgba(255,255,255,0.1); border-radius: 8px;">
                 <p style="font-size: 20px; font-weight: bold; margin: 0 0 8px 0;">Prediksi Penjualan</p>
-                <p style="font-size: 14px; margin: 0; opacity: 0.9;">Menghasilkan prediksi menggunakan algoritma XGBoost</p>
+                <p style="font-size: 14px; margin: 0; opacity: 0.9;">Menghasilkan prediksi menggunakan algoritma Prophet</p>
             </div>
             <div style="text-align: center; padding: 15px; background-color: rgba(255,255,255,0.1); border-radius: 8px;">
                 <p style="font-size: 20px; font-weight: bold; margin: 0 0 8px 0;">Visualisasi Interaktif</p>
@@ -1053,6 +1038,11 @@ def render_halaman_about():
 # --- 7. FUNGSI UTAMA ---
 def utama():
     st.title("Prediksi Tren Penjualan Produk E-Commerce Menggunakan Teknik Analisis Big Data")
+    
+    # 🔑 CLEAR CACHE SAAT PERTAMA KALI LOAD UNTUK KONSISTENSI
+    if 'app_initialized' not in st.session_state:
+        st.cache_data.clear()
+        st.session_state['app_initialized'] = True
     
     if 'berkas_terpilih' not in st.session_state: st.session_state['berkas_terpilih'] = None
     if 'jalur_berkas' not in st.session_state: st.session_state['jalur_berkas'] = None
